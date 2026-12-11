@@ -1,0 +1,129 @@
+# スペースのアクション契約
+
+スペース「カラオケ歌唱・採点履歴」が公開するアクションの仕様です（2026-12-11 実測）。再現時はこの契約どおりにアクションを用意してください。
+
+## importrecords
+
+歌唱イベントを一括投入します。生表記の曲名・アーティスト名は原文のまま保持し、正規化カラムは投入時に自動付与します。既存の歌唱と重複する分は統合します。
+
+入力スキーマ：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": {
+        "type": "object",
+        "required": ["sungAt", "title"],
+        "properties": {
+          "sungAt":  { "type": "string", "minLength": 1, "maxLength": 40 },
+          "title":   { "type": "string", "minLength": 1, "maxLength": 300 },
+          "artist":  { "type": "string", "default": "", "maxLength": 300 },
+          "score":   { "type": ["number", "null"], "minimum": 0, "maximum": 1000 },
+          "method":  { "type": "string", "default": "", "maxLength": 100 },
+          "source":  { "type": "string", "default": "", "maxLength": 100 },
+          "details": { "type": "object", "propertyNames": { "maxLength": 80 } }
+        }
+      }
+    }
+  },
+  "required": ["records"]
+}
+```
+
+- `score` は採点なし歌唱では省略（null）する
+- `details` は採点の付随情報を入れる自由形式オブジェクト。表示された項目を落とさず入れる
+- 2000件を超える場合は分割して複数回呼ぶ
+
+## getdashboard
+
+集計結果を返します。照合と表示の両方に使います。
+
+入力スキーマ：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "service": { "type": "string", "enum": ["all", "joysound", "dam"], "default": "all" }
+  }
+}
+```
+
+返す内容：全体の要約（総歌唱数、採点あり件数、期間、平均点、最高点）、曲別・アーティスト別の歌唱回数と点数統計（正規化曲名＋正規化アーティスト名で集計）、採点ありのみの統計（方式別、月別推移、項目別）。
+
+## listrecords
+
+保存済みの歌唱イベントを新しい順に返します。
+
+入力スキーマ：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "limit":      { "type": "integer", "default": 200, "maximum": 1000, "exclusiveMinimum": 0 },
+    "titleQuery": { "type": "string", "maxLength": 200 }
+  }
+}
+```
+
+`titleQuery` は曲名・アーティスト名の部分一致で、生表記と正規化表記の両方に当たります。
+
+## importregistereditems
+
+登録リスト（マイうた／マイアーティスト／MYリストなど）を一括投入します。歌唱イベントとは別に保持し、歌唱回数には数えません。
+
+入力スキーマ：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "items": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 2000,
+      "items": {
+        "type": "object",
+        "required": ["kind", "name"],
+        "properties": {
+          "kind":   { "type": "string", "minLength": 1, "maxLength": 100 },
+          "name":   { "type": "string", "minLength": 1, "maxLength": 300 },
+          "artist": { "type": "string", "default": "", "maxLength": 300 },
+          "source": { "type": "string", "default": "", "maxLength": 100 }
+        }
+      }
+    }
+  },
+  "required": ["items"]
+}
+```
+
+## importaccountstats
+
+アカウント単位の統計（うた年齢、ランキング順位、ベストスコア、方式別件数、アナライザー統計、カロリー合計など）を1つのJSONオブジェクトとして保存し、前回のスナップショットを置き換えます。
+
+入力スキーマ：
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "stats": { "type": "object", "propertyNames": { "maxLength": 100 } }
+  },
+  "required": ["stats"]
+}
+```
+
+## backfillnormalizedtitles
+
+全歌唱イベントの正規化曲名を生表記から再計算します（生表記は変更しない）。冪等です。正規化ルールを変更した後と、ルール導入前に取り込んだ行に対して実行します。変更行数と、正規化後のユニーク曲数を報告します。
+
+## backfillnormalizedartists
+
+全歌唱イベントと登録リストの正規化アーティスト名を生表記から再計算します（生表記は変更しない）。冪等です。変更行数と、アーティスト数・曲数の変化を報告します。
