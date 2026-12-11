@@ -1,0 +1,54 @@
+name: karaoke-fetch-poc
+
+# PoC: GitHub Actions から JOYSOUNDうたスキ / DAM★とも へログインし、
+# 一覧ページが取得できるかを確認する。手動実行のみ。
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "取得対象"
+        required: true
+        default: "both"
+        type: choice
+        options:
+          - both
+          - joysound
+          - dam
+
+permissions:
+  contents: read
+
+jobs:
+  poc:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Playwright
+        run: |
+          pip install playwright
+          playwright install --with-deps chromium
+
+      - name: Run PoC
+        env:
+          TARGET: ${{ inputs.target }}
+          JOYSOUND_ID: ${{ secrets.JOYSOUND_ID }}
+          JOYSOUND_PASSWORD: ${{ secrets.JOYSOUND_PASSWORD }}
+          DAM_ID: ${{ secrets.DAM_ID }}
+          DAM_PASSWORD: ${{ secrets.DAM_PASSWORD }}
+        run: python fetch_poc.py
+
+      - name: Upload result
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poc-result
+          path: |
+            result.json
+            failure-*.png
+          if-no-files-found: ignore
