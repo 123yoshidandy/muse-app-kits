@@ -60,10 +60,13 @@
 {
   "type": "object",
   "properties": {
-    "service": { "type": "string", "enum": ["all", "joysound", "dam"], "default": "all" }
+    "service": { "type": "string", "enum": ["all", "joysound", "dam"], "default": "all" },
+    "vocalType": { "type": "string", "enum": ["all", "male", "female", "other"], "default": "all" }
   }
 }
 ```
+
+service と vocalType は組み合わせて絞り込む。ボーカル種別ごとの集計（組数・歌唱回数・平均点・最高点）は、vocalType の選択にかかわらず service 範囲全体の比較として返す。
 
 返す内容：全体の要約（総歌唱数、採点あり件数、期間、平均点、最高点）、曲別・アーティスト別の歌唱回数と点数統計（正規化曲名＋正規化アーティスト名で集計）、採点ありのみの統計（方式別、月別推移、項目別）。
 
