@@ -13,7 +13,7 @@ GitHubリポジトリ muse-app-kits（https://github.com/123yoshidandy/muse-app-
 1. karaoke/README.md と karaoke/BLUEPRINT.md を読み、全体像を把握する
 2. 専用のサイドチャットと目標を作り、作業場所を決める
 3. JOYSOUNDうたスキとDAM★とものログインをSecure Vaultに保存するよう案内する（パスワードはチャットで受け取らない）
-4. BLUEPRINTの表示仕様と space-actions.md のアクション契約どおりに、フルスタックのスペース「カラオケ歌唱・採点履歴」を作る
+4. BLUEPRINTの表示仕様と space-actions.md のアクション契約どおりに、フルスタックのスペース「カラオケ歌唱・採点履歴」を作る。見た目はBLUEPRINTの「デザイン詳細」の数値（色・余白・文字サイズ・グラフの色など）をそのまま使う
 5. BLUEPRINTの取得仕様で初回取得を行う。生データを先に保存し、scripts の変換スクリプトで変換してから取り込む。投入後は getdashboard で総件数と期間を生データと照合し、結果を報告する
 6. cron-weekly-fetch.md の指示文で週次取得ジョブ（土曜03:00）を作る
 7. 取得できなかった範囲があれば、範囲と理由を報告する。推測で埋めない
