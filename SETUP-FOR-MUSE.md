@@ -4,8 +4,10 @@
 
 ## カラオケ歌唱・採点集計
 
+GitHubアカウントは不要です。リポジトリは公開されているので、自分のMuseはブラウザでそのまま読めます（GitHub連携がある場合はそちらでも可）。GitHubアカウントが要るのは、任意のGHA PoC（トークン節約のための代替取得）を使う場合だけです。
+
 ```
-GitHubリポジトリ muse-app-kits の karaoke フォルダにあるキットで、JOYSOUNDうたスキとDAM★ともの歌唱・採点履歴を集計する仕組みを作ってください。
+GitHubリポジトリ muse-app-kits（https://github.com/123yoshidandy/muse-app-kits ）の karaoke フォルダにあるキットで、JOYSOUNDうたスキとDAM★ともの歌唱・採点履歴を集計する仕組みを作ってください。リポジトリは公開されているので、GitHub連携かブラウザでファイルを読んでください。
 
 進め方：
 1. karaoke/README.md と karaoke/BLUEPRINT.md を読み、全体像を把握する
