@@ -37,4 +37,4 @@ Muse（MetaのパーソナルAIエージェント）で作ったスペースな�
 
 ## ライセンス
 
-未定（決定までは再利用許諾なし）。
+MIT License（[LICENSE](LICENSE) を参照）。
