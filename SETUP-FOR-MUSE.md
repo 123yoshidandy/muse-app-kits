@@ -33,11 +33,13 @@ GitHubリポジトリ muse-app-kits（https://github.com/123yoshidandy/muse-app-
 GitHubリポジトリ muse-app-kits（https://github.com/123yoshidandy/muse-app-kits ）の karaoke フォルダの最新版を読み、すでに作ってあるカラオケ歌唱・採点集計の仕組みに変更を適用してください。
 
 進め方：
-1. karaoke/BLUEPRINT.md、karaoke/space-actions.md、karaoke/cron-weekly-fetch.md の最新版を読む
+1. karaoke/BLUEPRINT.md、karaoke/space-actions.md、karaoke/cron-weekly-fetch.md、karaoke/samples/README.md、karaoke/scripts の最新版を読む
 2. 今のスペースの表示・動作と最新版の仕様を比べ、違うところを洗い出して報告する
 3. 違うところを最新版どおりに直す。見た目はBLUEPRINTの「デザイン詳細」の数値をそのまま使う
-4. 週次取得ジョブの指示文を cron-weekly-fetch.md の最新版に差し替える（取得時の検証手順を含む）
-5. 直した内容を報告する
+4. 作業フォルダの parse_raw.py と parse_dam.py を karaoke/scripts の最新版に差し替え、週次取得ジョブの指示文も cron-weekly-fetch.md の最新版に差し替える（取得時の検証手順を含む）。スクリプトと指示文は必ず両方を差し替える
+5. これからの生データは karaoke/samples/README.md の書式で保存する。DAMは種類ごとに別のファイルにする
+6. 保存済みの生データの写しを使って変換だけを試し、件数とエラーを確認する。この試しの結果はスペースに取り込まない。書式が違って変換できない場合は、元の生データを書き換えずに、違うところを報告する
+7. 直した内容と、試した変換の結果を報告する
 
 制約：
 - 取り込み済みの歌唱データは消したり作り直したりしない。表示と取得手順だけを最新版に合わせる
