@@ -6,6 +6,8 @@ Input : JOYSOUND raw fetch markdown (same record format as the fetch output)
 Output: import_records.json / import_account_stats.json / parse_report.json
         (written to output_dir, default: current directory)
 Verification is built in: counts, score = sum(items)+AI bonus, per-date matching.
+Exit code: 1 if parse_report.json has errors (check before importing), else 0.
+Input format: see ../samples/README.md
 """
 import json, re, sys
 from pathlib import Path
@@ -81,6 +83,20 @@ for ln in lines:
     })
 
 # ---------- Section 5: マイりれき ----------
+def split_entry(e):
+    """「曲名（アーティスト、映像、キー）」を分ける。末尾の「）」と対になる「（」で区切る。"""
+    close_i = e.rfind("）")
+    depth = 0
+    for i in range(close_i, -1, -1):
+        if e[i] == "）":
+            depth += 1
+        elif e[i] == "（":
+            depth -= 1
+            if depth == 0:
+                return e[:i], e[i + 1:close_i]
+    return None
+
+
 rireki = []  # {date, title, artist, video, key, unscored}
 in_sec5 = False
 date_re = re.compile(r"^(\d{4})/(\d{2})/(\d{2})（(\d+)件")
@@ -105,13 +121,11 @@ for ln in lines:
     for e in entries:
         unscored = all_unscored or e.startswith("★")
         e2 = e.lstrip("★")
-        open_i = e2.find("（")
-        close_i = e2.rfind("）")
-        if open_i < 0 or close_i < 0:
+        split = split_entry(e2)
+        if split is None:
             errors.append(f"rireki parse fail: {e[:40]}")
             continue
-        title = e2[:open_i]
-        inner = e2[open_i + 1:close_i]
+        title, inner = split
         parts = inner.split("、")
         if len(parts) < 3:
             errors.append(f"rireki inner fail: {e[:40]}")
@@ -123,7 +137,11 @@ for ln in lines:
         rireki.append({"date": date, "title": title, "artist": artist,
                        "video": video, "key": key, "unscored": unscored})
 
-# ---------- Match rireki <-> scored by date + sequence (both newest-first) ----------
+# ---------- Match rireki <-> scored by date (both newest-first) ----------
+# 件数が同じ日は並び順で、違う日は曲名で対応付ける（並び順だと別の曲に点数が付くため）。
+SCORED_SOURCE = "マイ採点＞結果りれき・マイりれき"
+
+
 scored_by_date = defaultdict(list)
 for r in scored:  # file order = newest first
     scored_by_date[r["date"]].append(r)
@@ -138,7 +156,8 @@ for date in sorted(set(list(scored_by_date) + list(ri_by_date)), reverse=True):
     s_scored_ri = [r for r in r_list if not r["unscored"]]
     if len(s_scored_ri) != len(s_list):
         match_notes.append(f"{date}: scored rireki {len(s_scored_ri)} vs scored records {len(s_list)}")
-    s_iter = iter(s_list)
+    by_order = len(s_scored_ri) == len(s_list)
+    rest = list(s_list)
     for r in r_list:
         if r["unscored"]:
             events.append({
@@ -147,10 +166,14 @@ for date in sorted(set(list(scored_by_date) + list(ri_by_date)), reverse=True):
                 "details": {"映像種別": r["video"], "キー変更": r["key"], "採点なし": True},
             })
         else:
-            s = next(s_iter, None)
+            if by_order:
+                s = rest[0]
+            else:
+                s = next((x for x in rest if x["title"] == r["title"]), None)
             if s is None:
                 errors.append(f"{date}: rireki scored entry without scored record: {r['title']}")
                 continue
+            rest.remove(s)
             if s["title"] != r["title"]:
                 match_notes.append(f"{date}: title mismatch scored={s['title']} rireki={r['title']} (No.{s['no']})")
             if s["details"]["キー変更"] != r["key"]:
@@ -160,8 +183,21 @@ for date in sorted(set(list(scored_by_date) + list(ri_by_date)), reverse=True):
             events.append({
                 "sungAt": s["sungAt"], "title": r["title"], "artist": r["artist"],
                 "method": s["method"], "score": s["score"],
-                "source": "マイ採点＞結果りれき・マイりれき", "details": d,
+                "source": SCORED_SOURCE, "details": d,
             })
+    # マイりれきに対応がない採点も落とさず取り込む
+    for s in rest:
+        match_notes.append(f"{date}: scored record without rireki entry: {s['title']} (No.{s['no']})")
+        events.append({
+            "sungAt": s["sungAt"], "title": s["title"], "artist": s["artist"],
+            "method": s["method"], "score": s["score"],
+            "source": SCORED_SOURCE, "details": dict(s["details"]),
+        })
+if not events:
+    errors.append("no events parsed")
+# スペースは「歌唱日時＋曲名」が同じ記録を1件に統合する。日付しかない採点なし歌唱で起こりうる。
+same_key = [f"{k[0]} {k[1]} x{n}" for k, n in
+            Counter((e["sungAt"], e["title"]) for e in events).items() if n > 1]
 
 # ---------- Checks ----------
 report = {
@@ -172,39 +208,40 @@ report = {
     "max_score": max((s["score"] for s in scored), default=None),
     "unique_scored_titles": len(set(s["title"] for s in scored)),
     "unique_event_titles": len(set(e["title"] for e in events)),
-    "period": [min(e["sungAt"][:10] for e in events), max(e["sungAt"][:10] for e in events)],
+    "period": [min(e["sungAt"][:10] for e in events), max(e["sungAt"][:10] for e in events)] if events else None,
     "monthly_events": dict(sorted(Counter(e["sungAt"][:7] for e in events).items())),
     "monthly_scored": dict(sorted(Counter(s["date"][:7] for s in scored).items())),
     "top_songs": Counter(e["title"] for e in events).most_common(10),
     "top_artists": Counter(e["artist"] for e in events).most_common(10),
     "errors": errors,
     "match_notes": match_notes,
+    "same_key_records": same_key,
 }
 
+# アカウント統計は、今回の生データから分かる項目だけを出す。
+# 音声りれき・全国採点GP・うた年齢などは画面の表示値を確認し、取り込み前に追記する。
 account_stats = {
-    "取得日時": "2026-12-08",
-    "ベストスコア": 92.632,
-    "ベストスコア曲": "Grip!《本人映像》",
-    "ベストスコア日": "2026-12-05",
-    "ベストスコア方式": "分析採点マスター",
-    "自己ベスト曲数": 95,
     "採点レコード件数": len(scored),
     "マイりれき件数": len(rireki),
-    "音声りれき": {"件数": 1, "曲": "エメラルドの丘", "アーティスト": "moumoon",
-                  "点数": 90.122, "歌唱日時": "2026-11-15T22:55+09:00", "音程グラフと歌唱音声": "あり（音声は未ダウンロード）"},
-    "全国採点GP": "データなし（りれき／月間グランプリ／1位獲得曲／歴代BEST100すべて該当なし）",
-    "うた年齢・うたランキング": "表示なし",
-    "マイうた件数": 0,
-    "マイアーティスト件数": 0,
-    "マイうたスキ動画": "なし",
-    "前回のカラオケ": {"日付": "2026-12-07", "本人件数": 14, "同行者件数": 18,
-                     "注記": "本人の14件は採点レコード#1〜#14と一致。同行者の歌唱は生データファイルにのみ保存し、歌唱集計には含めていない"},
-    "取得範囲": {
-        "採点履歴": "2026-11-11〜2026-12-07（165件、スクロールで全件表示を確認）",
-        "マイりれき": "2026-08-29〜2026-12-07（183件、最下部まで全件取得）",
-        "注記": "ログインして歌った分のみ。表示上限の明記は各ページになく、切り捨ての証拠なし。採点詳細にリズム項目・音程一致率・機種・店舗等の表示なし",
-    },
 }
+fetched = re.search(r"\d{4}-\d{2}-\d{2}", RAW.name)
+if fetched:
+    account_stats["取得日時"] = fetched.group(0)
+if scored:
+    best = max(scored, key=lambda s: s["score"])
+    account_stats.update({
+        "ベストスコア": best["score"],
+        "ベストスコア曲": best["title"],
+        "ベストスコア日": best["date"],
+        "ベストスコア方式": best["method"],
+    })
+ranges = {}
+for label, rows in (("採点履歴", scored), ("マイりれき", rireki)):
+    if rows:
+        dates = [r["date"] for r in rows]
+        ranges[label] = f"{min(dates)}〜{max(dates)}（{len(rows)}件）"
+if ranges:
+    account_stats["取得範囲"] = ranges
 
 (OUTDIR / "import_records.json").write_text(
     json.dumps({"records": events}, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -214,4 +251,4 @@ account_stats = {
     json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
 print(json.dumps(report, ensure_ascii=False, indent=1))
 if errors:
-    print("ERRORS PRESENT", file=sys.stderr)
+    sys.exit("ERRORS PRESENT")
