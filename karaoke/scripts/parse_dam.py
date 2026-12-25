@@ -1,44 +1,74 @@
-"""DAM★とも生データ（raw/2026-12-08_dam_*.md）をスペース取り込み形式へ変換する。
+"""DAM★とも生データ（raw/YYYY-MM-DD_dam_<種類>.md）をスペース取り込み形式へ変換する。
 
-対象（順次追加）:
-  - 精密採点Ai 171件（dam_ai_001-050 / 051-120 / 121-171）
-  - 精密採点DX-G 200件、DX 200件、II 50件、ランキングバトル14件、ミリオン2件
-  - みんなのりれき（採点なし歌唱）、MYりれき（キー対応付け）、カロリーりれき
-  - MYリスト1 30曲（登録リスト）
+使い方:
+  python3 parse_dam.py [生データのフォルダ] [出力先] [--date YYYY-MM-DD] [--since YYYY-MM-DD]
+    フォルダの既定値はスクリプトと同じ場所の raw/、出力先の既定値はスクリプトと同じ場所
+    --date  変換する取得日。省略すると最新の取得日
+    --since この日より前のカロリーりれき・みんなのりれきを使わない。
+            2回目以降の取得では前回の取得日を指定する（取り込み済みの採点は今回の生データに
+            ないため、指定しないと「採点なし」として二重に作られる）
+  エラーがあれば終了コード1（dam_parse_report.json を確認してから取り込む）
+
+入力の種類（書式は ../samples/README.md。ない種類は飛ばす）:
+  ai / dxg / dx / ii / ranking_million / savedlists / partial / myhistory / calorie
+  件数が多いときは _001-100 のような範囲を付けて分割できる（例: 2026-01-03_dam_dxg_001-100.md）
 
 出力:
-  - dam_import_records.json（importrecords 用）
+  - dam_{ai,dxg,dx,ii,ranking,million,saved_extra,unscored}_records.json（importrecords 用）
   - dam_registered_items.json（importregistereditems 用）
   - dam_parse_report.json（件数・照合結果）
 
+任意の入力:
+  - raw/dam_saved_links.json（一覧だけでは対応付けできない保存リストの指定）
+    {"ai":  [{"sungAt": "2026-01-02T20:00", "title": "曲名", "score": 85.0}],
+     "dxg": [{"sungAt": "2026-01-02T20:00", "title": "曲名"}]}
+    ai は日付・曲名・点数、dxg は日時（分まで）・曲名で照合する。
+
 方針:
   - 数値は表示値のみ。算出値は使わない。
-  - ランキングバトルは同一歌唱のDX記録へ順位を付随情報として付け、歌唱としては二重計上しない。
-  - みんなのりれきの精密採点Ai分はAi記録と同日同曲なら取り込まない（重複回避）。通常曲分は採点なし歌唱として取り込む。
+  - ランキングバトルとDXの同一歌唱は、スペース側の統合（歌唱日時＋曲名）に任せる。
+  - みんなのりれきは、ほかの記録に同日同曲がないDAM★とも録音だけを取り込む（重複回避）。
   - ミリオンの総合点は100万点台のため score には入れず details に記録する。
 """
 
+import argparse
 import json
 import re
+import sys
+from collections import Counter
 from pathlib import Path
 
 RAW_DIR = Path(__file__).parent / "raw"
 OUT_DIR = Path(__file__).parent
+DATE = ""
 
-AI_FILES = [
-    "2026-12-08_dam_ai_001-050.md",
-    "2026-12-08_dam_ai_051-120.md",
-    "2026-12-08_dam_ai_121-171.md",
-]
+FILE_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_dam_([a-z_]+?)(?:_\d+-\d+)?\.md$")
+KINDS = {"ai", "dxg", "dx", "ii", "ranking_million", "savedlists", "partial", "myhistory", "calorie"}
+
+
+def latest_date():
+    dates = [m.group(1) for m in (FILE_RE.match(p.name) for p in RAW_DIR.glob("*.md"))
+             if m and m.group(2) in KINDS]
+    return max(dates, default=None)
+
+
+def read_lines(kind):
+    """対象の取得日・種類の全ファイルを、名前順に (ファイル名, 行) で返す。"""
+    for path in sorted(RAW_DIR.glob(f"{DATE}_dam_*.md")):
+        m = FILE_RE.match(path.name)
+        if m and m.group(2) == kind:
+            for line in path.read_text(encoding="utf-8").splitlines():
+                yield path.name, line.strip()
+
 
 ANALYSIS_CODE_RE = re.compile(r"^- (A\d+)「(.+)」$")
 
-# 例: #1 2026/11/28 22:16 reboot～あきらめない詩～(生音)/flumpool 88.258 2.091 89.490 81% 73 68 21 6 0 76 LT3.5 VB0 1秒4回 ボックス形(A-1) 安定性7/10 リズム中央 レ〜ソ A1
+# 例（架空）: #1 2026/01/02 20:00 曲名/アーティスト名 85.000 2.000 84.000 80% 70 70 10 5 0 70 LT3.0 VB1 2秒3回 ボックス形(A-1) 安定性7/10 リズム中央 レ〜ソ A1
 AI_LINE_RE = re.compile(
     r"^#(\d+) (\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}) (.+?) "
     r"(\d+\.\d{3}) (\d+\.\d{3}) (全国平均0\.000（表示どおり）|\d+\.\d{3}) "
     r"(\d+)% (\d+) (\d+) (\d+) (\d+) (\d+) (\d+) "
-    r"LT([\d.]+) VB([\d.]+) (\d+)秒(\d+)回 (\S+) 安定性7/10 リズム中央 (\S+) (A\d+)$"
+    r"LT([\d.]+) VB([\d.]+) (\d+)秒(\d+)回 (\S+) 安定性(\S+) リズム(\S+) (\S+) (A\d+)$"
 )
 
 
@@ -46,195 +76,174 @@ def parse_ai():
     codes = {}
     records = []
     errors = []
-    for fname in AI_FILES:
-        text = (RAW_DIR / fname).read_text(encoding="utf-8")
-        for line in text.splitlines():
-            m = ANALYSIS_CODE_RE.match(line.strip())
-            if m:
-                codes[m.group(1)] = m.group(2)
-                continue
-            if not re.match(r"^#\d+ ", line):
-                continue
-            m = AI_LINE_RE.match(line.strip())
-            if not m:
-                errors.append({"file": fname, "line": line[:120]})
-                continue
-            (num, y, mo, d, hh, mm, title_artist, score, bonus, national,
-             pitch, expression, dynamics, shakuri, kobushi, fall, ai_sense,
-             lt, vb, vib_sec, vib_count, vib_type, voice_range, code) = m.groups()
-            if "/" in title_artist:
-                title, artist = title_artist.rsplit("/", 1)
-            else:
-                title, artist = title_artist, ""
-            details = {
-                "Ai感性ボーナス": float(bonus),
-                "音程正解率": int(pitch),
-                "表現力": int(expression),
-                "抑揚": int(dynamics),
-                "しゃくり": int(shakuri),
-                "こぶし": int(kobushi),
-                "フォール": int(fall),
-                "Ai感性": int(ai_sense),
-                "ロングトーン上手さ": float(lt),
-                "ビブラート上手さ": float(vb),
-                "ビブラート合計秒数": int(vib_sec),
-                "ビブラート回数": int(vib_count),
-                "ビブラートタイプ": vib_type,
-                "安定性": "7/10（目視読み取り）",
-                "リズム": "中央（目視読み取り）",
-                "声域": voice_range,
-                "分析レポート": codes.get(code, code),
-                "グラフ表示のみ": "レーダーチャート・音程グラフ・Ai感性グラフ",
-                "表示なし": "全国順位・参加人数・自己ベスト・機種名・キー",
-            }
-            if national.startswith("全国平均"):
-                details["全国平均"] = "0.000（表示どおり）"
-            else:
-                details["全国平均"] = float(national)
-            records.append({
-                "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:00+09:00",
-                "title": title,
-                "artist": artist,
-                "method": "精密採点Ai",
-                "score": float(score),
-                "source": "DAM★とも",
-                "details": details,
-                "_num": int(num),
-            })
+    for fname, line in read_lines("ai"):
+        m = ANALYSIS_CODE_RE.match(line.strip())
+        if m:
+            codes[m.group(1)] = m.group(2)
+            continue
+        if not re.match(r"^#\d+ ", line):
+            continue
+        m = AI_LINE_RE.match(line.strip())
+        if not m:
+            errors.append({"file": fname, "line": line[:120]})
+            continue
+        (num, y, mo, d, hh, mm, title_artist, score, bonus, national,
+         pitch, expression, dynamics, shakuri, kobushi, fall, ai_sense,
+         lt, vb, vib_sec, vib_count, vib_type, stability, rhythm, voice_range, code) = m.groups()
+        if "/" in title_artist:
+            title, artist = title_artist.rsplit("/", 1)
+        else:
+            title, artist = title_artist, ""
+        details = {
+            "Ai感性ボーナス": float(bonus),
+            "音程正解率": int(pitch),
+            "表現力": int(expression),
+            "抑揚": int(dynamics),
+            "しゃくり": int(shakuri),
+            "こぶし": int(kobushi),
+            "フォール": int(fall),
+            "Ai感性": int(ai_sense),
+            "ロングトーン上手さ": float(lt),
+            "ビブラート上手さ": float(vb),
+            "ビブラート合計秒数": int(vib_sec),
+            "ビブラート回数": int(vib_count),
+            "ビブラートタイプ": vib_type,
+            "安定性": f"{stability}（目視読み取り）",
+            "リズム": f"{rhythm}（目視読み取り）",
+            "声域": voice_range,
+            "分析レポート": codes.get(code, code),
+            "グラフ表示のみ": "レーダーチャート・音程グラフ・Ai感性グラフ",
+            "表示なし": "全国順位・参加人数・自己ベスト・機種名・キー",
+        }
+        if national.startswith("全国平均"):
+            details["全国平均"] = "0.000（表示どおり）"
+        else:
+            details["全国平均"] = float(national)
+        records.append({
+            "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:00+09:00",
+            "title": title,
+            "artist": artist,
+            "method": "精密採点Ai",
+            "score": float(score),
+            "source": "DAM★とも",
+            "details": details,
+            "_num": int(num),
+        })
     return records, codes, errors
 
 
-DXG_FILES = [
-    "2026-12-08_dam_dxg_001-100.md",
-    "2026-12-08_dam_dxg_101-200.md",
-]
-
 G_CODE_RE = re.compile(r"^(G\d+) (.+)$")
+
+
+def add_gauges(details, gauges):
+    """安定性・リズムの列（任意）。列がなければ推測せず、項目を付けない。"""
+    for name, value in zip(("安定性", "リズム"), gauges):
+        details[name] = f"{value}（目視読み取り）"
 
 
 def parse_dxg():
     codes = {}
     records = []
     errors = []
-    for fname in DXG_FILES:
-        path = RAW_DIR / fname
-        if not path.exists():
+    for fname, line in read_lines("dxg"):
+        m = G_CODE_RE.match(line)
+        if m and "｜" not in line:
+            codes[m.group(1)] = m.group(2)
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            m = G_CODE_RE.match(line)
-            if m and "｜" not in line:
-                codes[m.group(1)] = m.group(2)
-                continue
-            if not re.match(r"^#\d+｜", line):
-                continue
-            parts = line.split("｜")
-            if len(parts) != 20:
-                errors.append({"file": fname, "line": line[:120], "parts": len(parts)})
-                continue
-            (num, dt, title, artist, score, key, bonus, national, pitch,
-             expression, dynamics, shakuri, kobushi, fall, lt, vb,
-             vib_sec, vib_count, vib_type, code) = parts
-            dm = re.match(r"(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2})", dt)
-            y, mo, d, hh, mm = dm.groups()
-            details = {
-                "キー変更": int(key),
-                "全国平均": float(national),
-                "音程正確率": int(pitch),
-                "表現力": int(expression),
-                "抑揚": int(dynamics),
-                "しゃくり": int(shakuri),
-                "こぶし": int(kobushi),
-                "フォール": int(fall),
-                "ロングトーン上手さ": float(lt),
-                "ビブラート上手さ": float(vb),
-                "ビブラート合計秒数": float(vib_sec.replace("秒", "")),
-                "ビブラート回数": int(vib_count.replace("回", "")),
-                "ビブラートタイプ": vib_type,
-                "安定性": "7/10（目視読み取り）",
-                "リズム": "中央（目視読み取り）",
-                "声域": "鍵盤の色分け表示のみ（音名ラベルなし）",
-                "分析レポート": codes.get(code, code),
-                "グラフ表示のみ": "レーダーチャート・音程グラフ・表現力グラフ",
-                "表示なし": "全国順位・参加人数・自己ベスト・機種名",
-            }
-            if bonus == "表示なし":
-                details["ボーナス"] = "表示なし"
-            else:
-                bm = re.match(r"(.+ボーナス)([\d.]+)", bonus)
-                details["ボーナス種別"] = bm.group(1)
-                details["ボーナス"] = float(bm.group(2))
-            records.append({
-                "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:00+09:00",
-                "title": title,
-                "artist": artist,
-                "method": "精密採点DX-G",
-                "score": float(score),
-                "source": "DAM★とも",
-                "details": details,
-                "_num": int(num[1:]),
-            })
+        if not re.match(r"^#\d+｜", line):
+            continue
+        parts = line.split("｜")
+        if len(parts) not in (20, 22):
+            errors.append({"file": fname, "line": line[:120], "parts": len(parts)})
+            continue
+        parts, gauges = parts[:20], parts[20:]
+        (num, dt, title, artist, score, key, bonus, national, pitch,
+         expression, dynamics, shakuri, kobushi, fall, lt, vb,
+         vib_sec, vib_count, vib_type, code) = parts
+        dm = re.match(r"(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2})", dt)
+        y, mo, d, hh, mm = dm.groups()
+        details = {
+            "キー変更": int(key),
+            "全国平均": float(national),
+            "音程正確率": int(pitch),
+            "表現力": int(expression),
+            "抑揚": int(dynamics),
+            "しゃくり": int(shakuri),
+            "こぶし": int(kobushi),
+            "フォール": int(fall),
+            "ロングトーン上手さ": float(lt),
+            "ビブラート上手さ": float(vb),
+            "ビブラート合計秒数": float(vib_sec.replace("秒", "")),
+            "ビブラート回数": int(vib_count.replace("回", "")),
+            "ビブラートタイプ": vib_type,
+            "声域": "鍵盤の色分け表示のみ（音名ラベルなし）",
+            "分析レポート": codes.get(code, code),
+            "グラフ表示のみ": "レーダーチャート・音程グラフ・表現力グラフ",
+            "表示なし": "全国順位・参加人数・自己ベスト・機種名",
+        }
+        add_gauges(details, gauges)
+        if bonus == "表示なし":
+            details["ボーナス"] = "表示なし"
+        else:
+            bm = re.match(r"(.+ボーナス)([\d.]+)", bonus)
+            details["ボーナス種別"] = bm.group(1)
+            details["ボーナス"] = float(bm.group(2))
+        records.append({
+            "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:00+09:00",
+            "title": title,
+            "artist": artist,
+            "method": "精密採点DX-G",
+            "score": float(score),
+            "source": "DAM★とも",
+            "details": details,
+            "_num": int(num[1:]),
+        })
     return records, codes, errors
-
-
-DX_FILES = [
-    "2026-12-08_dam_dx_001-100.md",
-    "2026-12-08_dam_dx_101-200.md",
-]
 
 
 def parse_dx():
     records = []
     errors = []
-    for fname in DX_FILES:
-        path = RAW_DIR / fname
-        if not path.exists():
+    for fname, line in read_lines("dx"):
+        if not re.match(r"^#\d+｜", line):
             continue
-        for line in path.read_text(encoding="utf-8").splitlines():
-            line = line.strip()
-            if not re.match(r"^#\d+｜", line):
-                continue
-            parts = line.split("｜")
-            if len(parts) != 15:
-                errors.append({"file": fname, "line": line[:120], "parts": len(parts)})
-                continue
-            (num, dt, title, artist, score, pitch, stability, dynamics,
-             kobushi, shakuri, fall, lt, vb, vib_type, vib_sec) = parts
-            dm = re.match(r"(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})", dt)
-            y, mo, d, hh, mm, ss = dm.groups()
-            records.append({
-                "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:{ss}+09:00",
-                "title": title,
-                "artist": artist,
-                "method": "精密採点DX",
-                "score": float(score),
-                "source": "DAM★とも",
-                "details": {
-                    "音程": int(pitch),
-                    "安定性": int(stability),
-                    "抑揚": int(dynamics),
-                    "こぶし": int(kobushi),
-                    "しゃくり": int(shakuri),
-                    "フォール": int(fall),
-                    "ロングトーンのうまさ": int(lt),
-                    "ビブラートのうまさ": int(vb),
-                    "ビブラートタイプ": vib_type,
-                    "ビブラート合計秒数": float(vib_sec.replace("秒", "")),
-                    "表示なし": "全国平均・順位・キー変更・分析レポート文（リスト表示のみ）",
-                },
-                "_num": int(num[1:]),
-            })
+        parts = line.split("｜")
+        if len(parts) != 15:
+            errors.append({"file": fname, "line": line[:120], "parts": len(parts)})
+            continue
+        (num, dt, title, artist, score, pitch, stability, dynamics,
+         kobushi, shakuri, fall, lt, vb, vib_type, vib_sec) = parts
+        dm = re.match(r"(\d{4})/(\d{2})/(\d{2}) (\d{2}):(\d{2}):(\d{2})", dt)
+        y, mo, d, hh, mm, ss = dm.groups()
+        records.append({
+            "sungAt": f"{y}-{mo}-{d}T{hh}:{mm}:{ss}+09:00",
+            "title": title,
+            "artist": artist,
+            "method": "精密採点DX",
+            "score": float(score),
+            "source": "DAM★とも",
+            "details": {
+                "音程": int(pitch),
+                "安定性": int(stability),
+                "抑揚": int(dynamics),
+                "こぶし": int(kobushi),
+                "しゃくり": int(shakuri),
+                "フォール": int(fall),
+                "ロングトーンのうまさ": int(lt),
+                "ビブラートのうまさ": int(vb),
+                "ビブラートタイプ": vib_type,
+                "ビブラート合計秒数": float(vib_sec.replace("秒", "")),
+                "表示なし": "全国平均・順位・キー変更・分析レポート文（リスト表示のみ）",
+            },
+            "_num": int(num[1:]),
+        })
     return records, errors
 
 
 def parse_ii():
-    path = RAW_DIR / "2026-12-08_dam_ii_001-050.md"
     records = []
     errors = []
-    if not path.exists():
-        return records, errors
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for _, line in read_lines("ii"):
         if not re.match(r"^#\d+｜", line):
             continue
         parts = line.split("｜")
@@ -278,15 +287,11 @@ def parse_ii():
 
 
 def parse_ranking_million():
-    path = RAW_DIR / "2026-12-08_dam_ranking_million.md"
     ranking = []
     million = []
     errors = []
-    if not path.exists():
-        return ranking, million, errors
     section = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for _, line in read_lines("ranking_million"):
         if line.startswith("## ランキングバトル"):
             section = "ranking"
             continue
@@ -352,16 +357,12 @@ def parse_ranking_million():
 
 
 def parse_saved_lists():
-    """DX保存リスト22件とDX-G保存リスト詳細2件を読む。"""
-    path = RAW_DIR / "2026-12-08_dam_savedlists.md"
+    """DX保存リストとDX-G保存リストの詳細を読む。"""
     dx_saved = []
     dxg_saved = []
     errors = []
-    if not path.exists():
-        return dx_saved, dxg_saved, errors
     section = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for _, line in read_lines("savedlists"):
         if line.startswith("## 精密採点DX保存リスト"):
             section = "dx"
             continue
@@ -403,9 +404,10 @@ def parse_saved_lists():
             })
         if section == "dxg" and re.match(r"^S\d+｜", line):
             parts = line.split("｜")
-            if len(parts) != 20:
+            if len(parts) not in (20, 22):
                 errors.append({"dxg_saved_line": line[:120], "parts": len(parts)})
                 continue
+            parts, gauges = parts[:20], parts[20:]
             (num, dt, title, artist, score, key, bonus, avg, pitch, expr,
              dynamics, shakuri, kobushi, fall, lt, vb, vib_sec, vib_count,
              vib_type, analysis) = parts
@@ -434,22 +436,21 @@ def parse_saved_lists():
                     "ビブラート回数": int(vib_count.replace("回", "")),
                     "ビブラートタイプ": vib_type,
                     "分析レポート": analysis,
-                    "安定性": "7/10（目視読み取り）",
-                    "リズム": "中央（目視読み取り）",
                     "声域": "鍵盤の色分け表示のみ（音名ラベルなし）",
                     "保存リスト": "精密採点DX-G保存リスト",
                     "注記": "採点日時は分までの表示（秒の表示なし）",
                 },
             })
+            add_gauges(dxg_saved[-1]["details"], gauges)
     return dx_saved, dxg_saved, errors
 
 
-AI_SAVED = [
-    ("2026-11-28T21:16", "花になれ", 90.476),
-    ("2022-05-05T19:01", "愛のかたまり", 90.604),
-    ("2022-05-02T18:18", "愛のかたまり", 91.025),
-    ("2021-05-04T18:22", "reboot～あきらめない詩～(生音)", 90.775),
-]
+def load_saved_links():
+    """保存リストの手動対応付け（任意）。個人の歌唱記録なのでコードには書かない。"""
+    path = RAW_DIR / "dam_saved_links.json"
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def merge_saved_lists(ai_records, dxg_records, dx_records):
@@ -465,7 +466,7 @@ def merge_saved_lists(ai_records, dxg_records, dx_records):
             hit["details"]["保存リスト"] = "精密採点DX保存リスト"
             matched["dx"] += 1
         else:
-            s["details"]["出典"] = "保存リスト（りれきは最新200件上限のため表示されない古い記録）"
+            s["details"]["出典"] = "保存リスト（今回取得したりれきにない記録）"
             extra.append(s)
 
     dxg_by_key = {(r["sungAt"][:16], r["title"]): r for r in dxg_records}
@@ -475,17 +476,19 @@ def merge_saved_lists(ai_records, dxg_records, dx_records):
             hit["details"]["保存リスト"] = "精密採点DX-G保存リスト"
             matched["dxg"] += 1
         else:
-            s["details"]["出典"] = "保存リスト（りれきは最新200件上限のため表示されない古い記録）"
+            s["details"]["出典"] = "保存リスト（今回取得したりれきにない記録）"
             extra.append(s)
-    # DX-G #10 エメラルドの丘 2026/11/22 20:28 は保存リスト3件目
-    for r in dxg_records:
-        if r["sungAt"].startswith("2026-11-22T20:28") and r["title"] == "エメラルドの丘":
-            r["details"]["保存リスト"] = "精密採点DX-G保存リスト"
+    links = load_saved_links()
+    for link in links.get("dxg", []):
+        hit = dxg_by_key.get((link["sungAt"][:16], link["title"]))
+        if hit:
+            hit["details"]["保存リスト"] = "精密採点DX-G保存リスト"
             matched["dxg"] += 1
 
-    for dt, title, score in AI_SAVED:
+    for link in links.get("ai", []):
         for r in ai_records:
-            if r["title"] == title and r["score"] == score and r["sungAt"].startswith(dt[:10]):
+            if (r["title"] == link["title"] and r["score"] == link["score"]
+                    and r["sungAt"].startswith(link["sungAt"][:10])):
                 r["details"]["保存リスト"] = "精密採点Ai保存リスト"
                 matched["ai"] += 1
                 break
@@ -505,11 +508,11 @@ def key_value(s):
 
 
 def parse_lists_and_history():
-    """MYリスト1 / MYりれき / みんなのりれき / カロリー(11/28分) を partial から読む。"""
-    text = (RAW_DIR / "2026-12-08_dam_partial.md").read_text(encoding="utf-8")
+    """MYリスト / みんなのりれき（partial）、MYりれき、カロリーりれきを読む。"""
+    text = "\n".join(line for _, line in read_lines("partial"))
 
     def section(title):
-        m = re.search(rf"^## {re.escape(title)}.*?\n\n(.*?)(?=\n## |\Z)", text, re.S | re.M)
+        m = re.search(rf"^## {re.escape(title)}(?!\d).*?\n\n(.*?)(?=\n## |\Z)", text, re.S | re.M)
         return m.group(1).strip() if m else ""
 
     def split_entries(s):
@@ -526,23 +529,24 @@ def parse_lists_and_history():
                 out.append({"title": e, "artist": "", "key": None})
         return out
 
-    mylist = split_entries(section("MYリスト1 全30曲").split("MYリスト2")[0])
+    mylist = []
+    for num in re.findall(r"^## MYリスト(\d+)", text, re.M):
+        body = re.split(r"MYリスト\d+", section(f"MYリスト{num}"))[0]
+        mylist += [{**e, "kind": f"MYリスト{num}"} for e in split_entries(body)]
 
     my_history = []
-    mh_path = RAW_DIR / "2026-12-08_dam_myhistory.md"
-    if mh_path.exists():
-        for line in mh_path.read_text(encoding="utf-8").splitlines():
-            m = re.match(r"^(\d+)｜(.+)｜(.+)｜(.+)$", line.strip())
-            if m:
-                my_history.append({
-                    "title": m.group(2), "artist": m.group(3),
-                    "key": key_value(m.group(4)),
-                })
+    for _, line in read_lines("myhistory"):
+        m = re.match(r"^(\d+)｜(.+)｜(.+)｜(.+)$", line)
+        if m:
+            my_history.append({
+                "title": m.group(2), "artist": m.group(3),
+                "key": key_value(m.group(4)),
+            })
     if not my_history:
-        my_history = split_entries(section("MYりれき 全50曲"))
+        my_history = split_entries(section("MYりれき"))
 
     minna = []
-    for line in section("みんなのりれき 全6セッション").splitlines():
+    for line in section("みんなのりれき").splitlines():
         m = re.match(r"^- (\d{4})/(\d{2})/(\d{2})(?:\((\d)\))? \d+曲: (.+)$", line.strip())
         if not m:
             continue
@@ -564,15 +568,11 @@ def parse_lists_and_history():
 
 
 def parse_calorie_file():
-    """カロリーりれき11日分（2026-12-08_dam_calorie.md）を読む。"""
-    path = RAW_DIR / "2026-12-08_dam_calorie.md"
+    """カロリーりれきを読む。"""
     days = []
-    if not path.exists():
-        return days
     date = None
     total = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
+    for _, line in read_lines("calorie"):
         m = re.match(r"^■(\d{4})/(\d{2})/(\d{2})｜合計([\d.]+)Kcal｜(\d+)曲$", line)
         if m:
             date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
@@ -590,11 +590,8 @@ def parse_calorie_file():
     return days
 
 
-def build_unscored_and_attachments(ai_records, dxg_records, my_history, minna, calorie_days):
+def build_unscored_and_attachments(scored, my_history, minna, calorie_days):
     """カロリーりれき（全歌唱記録）を軸に採点なし歌唱を作り、Kcalとキーを対応付ける。"""
-    from collections import Counter
-
-    scored = ai_records + dxg_records
     scored_by_date_title = {}
     for r in scored:
         scored_by_date_title.setdefault((r["sungAt"][:10], r["title"]), []).append(r)
@@ -639,16 +636,14 @@ def build_unscored_and_attachments(ai_records, dxg_records, my_history, minna, c
                 })
             covered[key] += 1
 
-    # みんなのりれき: 第1セッション分はセッション日付の読み取り誤りが疑われるため、
-    # DAM★とも録音4件（カロリーりれきにない歌唱）のみ追加する。通常曲分は
-    # カロリーりれき（全歌唱記録）と採点記録でカバーされる。
+    # みんなのりれき: ほかの記録に同日同曲がないDAM★とも録音だけを追加する。
     minna_added = 0
     for mn in minna:
-        if mn["content"] != "DAM★とも録音":
+        key = (mn["date"], mn["title"])
+        if mn["content"] != "DAM★とも録音" or covered[key] or key in scored_by_date_title:
             continue
         details = {
             "みんなのりれき": f"{mn['date']} セッション({mn['session']})" if mn["session"] else mn["date"],
-            "録音一覧": "現在0曲（保存期限切れ等で残っていないものとみられるが理由表示なし）",
         }
         unscored.append({
             "sungAt": mn["date"],
@@ -672,13 +667,17 @@ def build_unscored_and_attachments(ai_records, dxg_records, my_history, minna, c
     for v in by_norm.values():
         v.sort(key=lambda r: r["sungAt"], reverse=True)
 
+    # MYりれきは直近N曲の一覧なので、対応付ける相手も新しい方からN件目の日付までに限る
+    recent = sorted((r["sungAt"][:10] for r in all_records), reverse=True)[:len(my_history)]
+    oldest = recent[-1] if recent else ""
+
     key_attached = 0
     key_mismatches = []
     key_unmatched = []
     used_ids = set()
     for mh in my_history:
         cands = [r for r in by_norm.get(norm_title(mh["title"]), [])
-                 if id(r) not in used_ids and r["sungAt"][:10] >= "2026-11-02"]
+                 if id(r) not in used_ids and r["sungAt"][:10] >= oldest]
         if not cands:
             key_unmatched.append(mh["title"])
             continue
@@ -718,10 +717,33 @@ def build_unscored_and_attachments(ai_records, dxg_records, my_history, minna, c
     return unscored, stats
 
 
+def unique_scored(*groups):
+    """方式をまたいで同じ歌唱（歌唱日時＋曲名）が重なる場合は、最初の1件だけを使う。"""
+    seen = {}
+    for records in groups:
+        for r in records:
+            seen.setdefault((r["sungAt"], r["title"]), r)
+    return list(seen.values())
+
+
 def main():
+    global RAW_DIR, OUT_DIR, DATE
+    ap = argparse.ArgumentParser(description="DAM★とも生データの変換")
+    ap.add_argument("raw_dir", nargs="?", type=Path, default=RAW_DIR)
+    ap.add_argument("output_dir", nargs="?", type=Path, default=OUT_DIR)
+    ap.add_argument("--date")
+    ap.add_argument("--since", default="")
+    args = ap.parse_args()
+    RAW_DIR, OUT_DIR = args.raw_dir.expanduser(), args.output_dir.expanduser()
+    DATE = args.date or latest_date()
+    if not DATE or not any(FILE_RE.match(p.name) for p in RAW_DIR.glob(f"{DATE}_dam_*.md")):
+        sys.exit(f"生データが見つかりません: {RAW_DIR}/{DATE or 'YYYY-MM-DD'}_dam_<種類>.md")
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+
     ai_records, codes, errors = parse_ai()
     dxg_records, g_codes, g_errors = parse_dxg()
     report = {
+        "date": DATE,
         "ai_count": len(ai_records),
         "ai_errors": errors,
         "analysis_codes": sorted(codes.keys()),
@@ -736,27 +758,15 @@ def main():
     dxg_records.sort(key=lambda r: r["_num"])
     for r in dxg_records:
         r.pop("_num", None)
-    (OUT_DIR / "dam_ai_records.json").write_text(
-        json.dumps({"records": ai_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (OUT_DIR / "dam_dxg_records.json").write_text(
-        json.dumps({"records": dxg_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
 
     dx_records, dx_errors = parse_dx()
     dx_records.sort(key=lambda r: r["_num"])
     for r in dx_records:
         r.pop("_num", None)
     report.update({"dx_count": len(dx_records), "dx_errors": dx_errors})
-    (OUT_DIR / "dam_dx_records.json").write_text(
-        json.dumps({"records": dx_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
 
     ii_records, ii_errors = parse_ii()
     report.update({"ii_count": len(ii_records), "ii_errors": ii_errors})
-    (OUT_DIR / "dam_ii_records.json").write_text(
-        json.dumps({"records": ii_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
 
     ranking_records, million_records, rm_errors = parse_ranking_million()
     report.update({
@@ -764,12 +774,6 @@ def main():
         "million_count": len(million_records),
         "rm_errors": rm_errors,
     })
-    (OUT_DIR / "dam_ranking_records.json").write_text(
-        json.dumps({"records": ranking_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (OUT_DIR / "dam_million_records.json").write_text(
-        json.dumps({"records": million_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
 
     saved_extra, saved_matched, saved_errors = merge_saved_lists(ai_records, dxg_records, dx_records)
     report.update({
@@ -777,17 +781,19 @@ def main():
         "saved_matched": saved_matched,
         "saved_errors": saved_errors,
     })
-    (OUT_DIR / "dam_saved_extra_records.json").write_text(
-        json.dumps({"records": saved_extra}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (OUT_DIR / "dam_dx_records.json").write_text(
-        json.dumps({"records": dx_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
 
     mylist, my_history, minna, calorie_days = parse_lists_and_history()
+    calorie_days = [d for d in calorie_days if d["date"] >= args.since]
+    minna = [m for m in minna if m["date"] >= args.since]
+    scored = unique_scored(ai_records, dxg_records, dx_records, ii_records,
+                           ranking_records, million_records, saved_extra)
     unscored, attach_stats = build_unscored_and_attachments(
-        ai_records, dxg_records, my_history, minna, calorie_days
+        scored, my_history, minna, calorie_days
     )
+    # スペースは「歌唱日時＋曲名」が同じ記録を1件に統合する。日付しかない採点なし歌唱で起こりうる。
+    report["same_key_records"] = [
+        f"{k[0]} {k[1]} x{n}" for k, n in
+        Counter((r["sungAt"], r["title"]) for r in unscored).items() if n > 1]
     report.update({
         "mylist_count": len(mylist),
         "my_history_count": len(my_history),
@@ -805,17 +811,18 @@ def main():
     print("key_unmatched:", json.dumps(attach_stats["key_unmatched"], ensure_ascii=False))
     print("calorie_day_checks:", json.dumps(attach_stats["calorie_day_checks"], ensure_ascii=False))
 
-    (OUT_DIR / "dam_ai_records.json").write_text(
-        json.dumps({"records": ai_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
-    (OUT_DIR / "dam_dxg_records.json").write_text(
-        json.dumps({"records": dxg_records}, ensure_ascii=False, indent=1), encoding="utf-8"
-    )
+    # カロリー・キーの付記は全方式に入るため、付記のあとにまとめて書き出す
+    for name, records in (("ai", ai_records), ("dxg", dxg_records), ("dx", dx_records),
+                          ("ii", ii_records), ("ranking", ranking_records),
+                          ("million", million_records), ("saved_extra", saved_extra)):
+        (OUT_DIR / f"dam_{name}_records.json").write_text(
+            json.dumps({"records": records}, ensure_ascii=False, indent=1), encoding="utf-8"
+        )
     (OUT_DIR / "dam_unscored_records.json").write_text(
         json.dumps({"records": unscored}, ensure_ascii=False, indent=1), encoding="utf-8"
     )
     registered = [{
-        "kind": "MYリスト1",
+        "kind": e["kind"],
         "name": e["title"],
         "artist": e["artist"],
         "source": "DAM★とも",
@@ -827,6 +834,11 @@ def main():
     (OUT_DIR / "dam_parse_report.json").write_text(
         json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    bad_days = [c["date"] for c in attach_stats["calorie_day_checks"] if not c["match"]]
+    if bad_days:
+        print("カロリーの日別合計が合わない日:", bad_days, file=sys.stderr)
+    if bad_days or any(v for k, v in report.items() if k.endswith("_errors")):
+        sys.exit("ERRORS PRESENT")
 
 
 if __name__ == "__main__":

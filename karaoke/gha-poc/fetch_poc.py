@@ -34,7 +34,7 @@ SITES = {
         "list_url": "https://utasuki.joysound.com/utasuki/mypage/analysis/?tabName=history",
         "id_env": "JOYSOUND_ID",
         "pw_env": "JOYSOUND_PASSWORD",
-        # 結果りれきの点数表示（例: 92.632点）を件数の目安にする
+        # 結果りれきの点数表示（例: 87.654点）を件数の目安にする
         "count_pattern": r"\d{2,3}\.\d{3}点",
         "login_ok_markers": ["ログアウト", "マイルーム", "マイ採点"],
     },
