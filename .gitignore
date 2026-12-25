@@ -1,2 +1,14 @@
 __pycache__/
 *.pyc
+
+# 取得した生データと変換結果（個人の歌唱記録を含む）
+raw/
+dam_*.json
+import_records.json
+import_account_stats.json
+merged_account_stats.json
+parse_report.json
+
+# GHA PoC の実行結果
+result.json
+failure-*.png
