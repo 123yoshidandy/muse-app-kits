@@ -20,7 +20,7 @@ JOYSOUNDうたスキとDAM★ともの歌唱・採点履歴を、到達可能な
 変換（scripts/parse_raw.py, parse_dam.py）
     ↓ importrecords 等のアクションで投入
 スペース「カラオケ歌唱・採点履歴」（フルスタック）
-  概要 / ランキング（曲・アーティスト） / 採点分析 / 履歴
+  概要 / ランキング（曲・アーティスト） / 履歴
     ↑ getdashboard で生データと件数照合
 週次ジョブ（土曜03:00）: 取得→変換→投入→照合→報告
 ```
@@ -42,6 +42,7 @@ JOYSOUNDうたスキとDAM★ともの歌唱・採点履歴を、到達可能な
 - [space-actions.md](space-actions.md)：スペースのアクション契約（入力スキーマ）
 - [cron-weekly-fetch.md](cron-weekly-fetch.md)：週次取得ジョブの指示文
 - [scripts/](scripts/)：生データ変換スクリプト（parse_raw.py：JOYSOUND用、parse_dam.py：DAM用）
+- [samples/](samples/)：生データの書式の説明と架空の見本
 - [gha-poc/](gha-poc/)：GitHub Actionsで取得するPoC一式
 
 ## 確認済み情報
