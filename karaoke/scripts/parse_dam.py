@@ -667,9 +667,15 @@ def build_unscored_and_attachments(scored, my_history, minna, calorie_days):
     for v in by_norm.values():
         v.sort(key=lambda r: r["sungAt"], reverse=True)
 
-    # MYりれきは直近N曲の一覧なので、対応付ける相手も新しい方からN件目の日付までに限る
-    recent = sorted((r["sungAt"][:10] for r in all_records), reverse=True)[:len(my_history)]
-    oldest = recent[-1] if recent else ""
+    # 古い歌唱に付けないよう、新しい方から数えて異なる曲がN曲そろう日付までに限る。
+    # 同じ曲の繰り返しがあるため、歌唱の件数では数えない（範囲が狭くなり対応付けが漏れる）。
+    oldest = ""
+    seen_titles = set()
+    for r in sorted(all_records, key=lambda r: r["sungAt"], reverse=True):
+        seen_titles.add(norm_title(r["title"]))
+        oldest = r["sungAt"][:10]
+        if len(seen_titles) >= len(my_history):
+            break
 
     key_attached = 0
     key_mismatches = []

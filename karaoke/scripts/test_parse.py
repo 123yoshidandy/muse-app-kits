@@ -87,6 +87,18 @@ class DamTest(ParseTest):
         self.assertEqual([e["kind"] for e in self.load("dam_registered_items.json")["items"]],
                          ["MYリスト1", "MYリスト1", "MYリスト2"])
 
+    def test_key_is_attached_when_songs_repeat(self):
+        rows = [(day, i) for day, n in ((28, 5), (20, 5), (10, 10)) for i in range(n)]
+        (self.out / "2026-01-03_dam_dx.md").write_text("\n".join(
+            f"#{no}｜2025/11/{day} 20:{i:02d}:00｜曲{i}｜歌手｜80.000｜70｜60｜60｜1｜5｜0｜50｜40｜A-1｜2.0秒"
+            for no, (day, i) in enumerate(rows, 1)), encoding="utf-8")
+        (self.out / "2026-01-03_dam_myhistory.md").write_text(
+            "\n".join(f"{i + 1}｜曲{i}｜歌手｜♯1" for i in range(10)), encoding="utf-8")
+        r = self.run_script("parse_dam.py", self.out, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        report = self.load("dam_parse_report.json")
+        self.assertEqual((report["key_attached"], report["key_unmatched"]), (10, []))
+
     def test_bad_row_and_missing_files(self):
         (self.out / "2026-01-03_dam_dx.md").write_text("#1｜列が足りない", encoding="utf-8")
         self.assertEqual(self.run_script("parse_dam.py", self.out, self.out).returncode, 1)
