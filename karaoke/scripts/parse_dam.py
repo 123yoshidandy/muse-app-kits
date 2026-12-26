@@ -515,10 +515,14 @@ def parse_lists_and_history():
         m = re.search(rf"^## {re.escape(title)}(?!\d).*?\n\n(.*?)(?=\n## |\Z)", text, re.S | re.M)
         return m.group(1).strip() if m else ""
 
+    def split_items(s):
+        """「、」区切りを分ける。曲名やアーティスト名の「、」では切らず、キーか回数の直後だけで切る。"""
+        return re.sub(r"(\s(?:♯\d+|♭\d+|0)|/\d+回)、", r"\1\n", s).split("\n")
+
     def split_entries(s):
         s = re.sub(r"（[^）]*）\s*$", "", s.strip().rstrip("。"))
         out = []
-        for e in s.split("、"):
+        for e in split_items(s):
             e = e.strip()
             if not e:
                 continue
@@ -530,9 +534,14 @@ def parse_lists_and_history():
         return out
 
     mylist = []
-    for num in re.findall(r"^## MYリスト(\d+)", text, re.M):
+    mylist_errors = []
+    for num, heading in re.findall(r"^## MYリスト(\d+)(.*)$", text, re.M):
         body = re.split(r"MYリスト\d+", section(f"MYリスト{num}"))[0]
-        mylist += [{**e, "kind": f"MYリスト{num}"} for e in split_entries(body)]
+        entries = split_entries(body)
+        stated = re.search(r"全(\d+)曲", heading)
+        if stated and int(stated.group(1)) != len(entries):
+            mylist_errors.append(f"MYリスト{num}: 見出し{stated.group(1)}曲、変換{len(entries)}曲")
+        mylist += [{**e, "kind": f"MYリスト{num}"} for e in entries]
 
     my_history = []
     for _, line in read_lines("myhistory"):
@@ -553,7 +562,7 @@ def parse_lists_and_history():
         date = f"{m.group(1)}-{m.group(2)}-{m.group(3)}"
         session = m.group(4) or ""
         body = re.sub(r"（[^）]*）\s*$", "", m.group(5).strip().rstrip("。"))
-        for e in body.split("、"):
+        for e in split_items(body):
             em = re.match(r"(.+?)/(.+?)/(.+?)/(\d+)回$", e.strip())
             if em:
                 minna.append({
@@ -564,7 +573,7 @@ def parse_lists_and_history():
 
     calorie = parse_calorie_file()
 
-    return mylist, my_history, minna, calorie
+    return mylist, mylist_errors, my_history, minna, calorie
 
 
 def parse_calorie_file():
@@ -788,7 +797,7 @@ def main():
         "saved_errors": saved_errors,
     })
 
-    mylist, my_history, minna, calorie_days = parse_lists_and_history()
+    mylist, mylist_errors, my_history, minna, calorie_days = parse_lists_and_history()
     calorie_days = [d for d in calorie_days if d["date"] >= args.since]
     minna = [m for m in minna if m["date"] >= args.since]
     scored = unique_scored(ai_records, dxg_records, dx_records, ii_records,
@@ -802,6 +811,7 @@ def main():
         Counter((r["sungAt"], r["title"]) for r in unscored).items() if n > 1]
     report.update({
         "mylist_count": len(mylist),
+        "mylist_errors": mylist_errors,
         "my_history_count": len(my_history),
         "minna_count": len(minna),
         "unscored_count": len(unscored),
