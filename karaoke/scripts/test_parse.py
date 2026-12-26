@@ -99,6 +99,23 @@ class DamTest(ParseTest):
         report = self.load("dam_parse_report.json")
         self.assertEqual((report["key_attached"], report["key_unmatched"]), (10, []))
 
+    def test_comma_in_names_does_not_split_entries(self):
+        path = self.out / "2026-01-03_dam_partial.md"
+        body = ("## MYリスト1 全{}曲\n\n曲A/歌手一、歌手二 ♯1、曲、B/歌手三 0\n\n"
+                "## みんなのりれき 全1セッション\n\n"
+                "- 2026/01/02 2曲: 曲C/歌手一、歌手二/DAM★とも録音/1回、曲D/歌手三/DAM★とも録音/2回\n")
+        path.write_text(body.format(2), encoding="utf-8")
+        r = self.run_script("parse_dam.py", self.out, self.out)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([(e["name"], e["artist"], e["キー表示値"])
+                          for e in self.load("dam_registered_items.json")["items"]],
+                         [("曲A", "歌手一、歌手二", 1), ("曲、B", "歌手三", 0)])
+        self.assertEqual([(e["title"], e["artist"]) for e in self.records("unscored")],
+                         [("曲C", "歌手一、歌手二"), ("曲D", "歌手三")])
+        path.write_text(body.format(3), encoding="utf-8")  # 見出しの曲数と合わない
+        self.assertEqual(self.run_script("parse_dam.py", self.out, self.out).returncode, 1)
+        self.assertTrue(self.load("dam_parse_report.json")["mylist_errors"])
+
     def test_bad_row_and_missing_files(self):
         (self.out / "2026-01-03_dam_dx.md").write_text("#1｜列が足りない", encoding="utf-8")
         self.assertEqual(self.run_script("parse_dam.py", self.out, self.out).returncode, 1)
